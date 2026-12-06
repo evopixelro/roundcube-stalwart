@@ -78,6 +78,11 @@ class rcube_stalwart_client
             if (!empty($_SESSION['oauth_token']['stalwart_login'])) {
                 $token = $rc->decrypt($token);
             }
+            else if ($token === '') {
+                // Roundcube's redirect OAuth keeps the access token only as the encrypted session password.
+                $session = $rc->decrypt($_SESSION['password'] ?? '');
+                $token = is_string($session) && stripos($session, 'Bearer ') === 0 ? trim(substr($session, 7)) : '';
+            }
             $authorization = ['token' => $token];
         }
         else {
