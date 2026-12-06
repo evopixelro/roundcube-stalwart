@@ -327,9 +327,12 @@ class rcube_stalwart_client
         $object = [
             'description' => $this->description($description),
             'key' => rcube_stalwart_public_key::validate($key),
-            'expiresAt' => $this->expiry($expires),
-            'emailAddresses' => new stdClass(),
         ];
+        // Stalwart 1.x derives addresses and expiry from the key and rejects them as server-set.
+        $expiry = $this->expiry($expires);
+        if ($expiry !== null) {
+            $object['expiresAt'] = $expiry;
+        }
         $this->create_resource('PublicKey', $object);
     }
 
@@ -667,7 +670,7 @@ class rcube_stalwart_client
             }
             throw new RuntimeException('permissionerror');
         }
-        if ($type === 'invalidProperties') {
+        if ($type === 'invalidProperties' || $type === 'invalidPatch') {
             throw new RuntimeException('policyerror');
         }
         if ($type === 'overQuota') {
