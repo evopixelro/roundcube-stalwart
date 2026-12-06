@@ -41,6 +41,9 @@ $config['stalwart_login_redirect_uri'] = '';
 $config['stalwart_twofactor_enabled'] = false;
 // Create and revoke passwords for mail clients.
 $config['stalwart_app_passwords_enabled'] = false;
+// Null: new app passwords inherit the account's permissions. A list grants only those (Replace);
+// required with scoped OAuth tokens, e.g. Roundcube redirect OAuth via an OpenID Connect directory.
+$config['stalwart_app_passwords_permissions'] = null;
 // Requires existing account-administration permissions. See README.md.
 $config['stalwart_aliases_enabled'] = false;
 // Manage public OpenPGP/S/MIME keys for server-side email encryption.

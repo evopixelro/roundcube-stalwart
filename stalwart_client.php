@@ -155,10 +155,22 @@ class rcube_stalwart_client
         return $items;
     }
 
-    public function create_app_password($description, $expires)
+    public function create_app_password($description, $expires, $permissions = null)
     {
         $description = $this->description($description);
         $credential = ['description' => $description, 'permissions' => ['@type' => 'Inherit']];
+        if ($permissions !== null) {
+            // Scoped OAuth tokens cannot grant more than they hold, so they need an explicit set.
+            if (!is_array($permissions) || !$permissions) {
+                throw new RuntimeException('configurationerror');
+            }
+            foreach ($permissions as $permission) {
+                if (!is_string($permission) || !preg_match('/^[a-z][A-Za-z0-9]{0,63}$/D', $permission)) {
+                    throw new RuntimeException('configurationerror');
+                }
+            }
+            $credential['permissions'] = ['@type' => 'Replace', 'permissions' => array_fill_keys(array_values($permissions), true)];
+        }
         if ($expires !== '') {
             $date = is_string($expires) ? DateTimeImmutable::createFromFormat('!Y-m-d', $expires, new DateTimeZone('UTC')) : false;
             if (!$date || $date->format('Y-m-d') !== $expires || $date->getTimestamp() <= time()) {

@@ -29,7 +29,14 @@ $api = client([response('x:AppPassword/set', ['created' => ['new' => ['id' => 'a
 check($api->create_app_password(' Phone ', '2099-02-01')['secret'] === 'app_dummy-secret', 'Secret returned on create');
 $args = json_decode((string) $history[0]['request']->getBody(), true)['methodCalls'][0][1];
 check($args['create']['new'] === ['description' => 'Phone', 'permissions' => ['@type' => 'Inherit'], 'expiresAt' => '2099-02-01T00:00:00Z'], 'Exact create schema');
+$api = client([response('x:AppPassword/set', ['created' => ['new' => ['id' => 'app3', 'secret' => 'app_dummy-secret']]])], $history);
+$api->create_app_password('Phone', '', ['authenticate', 'imapAuthenticate']);
+$args = json_decode((string) $history[0]['request']->getBody(), true)['methodCalls'][0][1];
+check($args['create']['new']['permissions'] === ['@type' => 'Replace', 'permissions' => ['authenticate' => true, 'imapAuthenticate' => true]], 'Configured permissions replace inheritance');
 $api = client([], $history);
+foreach ([[], ['bad name'], [1], 'authenticate'] as $permissions) {
+    fails(function () use ($api, $permissions) { $api->create_app_password('Phone', '', $permissions); }, 'configurationerror');
+}
 foreach (['', "Name\n", str_repeat('a', 201)] as $name) {
     fails(function () use ($api, $name) { $api->create_app_password($name, ''); }, 'invaliddescription');
 }

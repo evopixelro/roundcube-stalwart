@@ -56,7 +56,8 @@ class rcube_stalwart_app_passwords extends rcube_stalwart_page
             if ($operation === 'create') {
                 $created = $client->create_app_password(
                     rcube_utils::get_input_string('_description', rcube_utils::INPUT_POST),
-                    rcube_utils::get_input_string('_expires', rcube_utils::INPUT_POST)
+                    rcube_utils::get_input_string('_expires', rcube_utils::INPUT_POST),
+                    $this->rc->config->get('stalwart_app_passwords_permissions')
                 );
                 // Deliver the generated secret once through an encrypted, short-lived session value.
                 $_SESSION['stalwart_app_secret'] = [
