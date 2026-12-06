@@ -90,6 +90,29 @@ $single['aliases'] = [$account['aliases'][0]];
 $api = client(array_merge(alias_responses($single), [response('x:Account/set', ['updated' => ['my-account' => null]])]), $history);
 $api->save_alias('delete', rcube_stalwart_client::alias_key($single['aliases'][0]), '', '', hash('sha256', json_encode([$single['id'], $single['aliases']])));
 check(strpos((string) $history[3]['request']->getBody(), '"aliases":{}') !== false, 'Removing the last alias sends an empty object');
+$v1 = $account;
+$v1['aliases'] = array_map(function ($alias) {
+    $alias = ['enable' => $alias['enabled']] + $alias;
+    unset($alias['enabled']);
+    return $alias;
+}, $account['aliases']);
+$api = client(alias_responses($v1), $history);
+$listed = $api->aliases();
+check($listed['aliases'] === $account['aliases'] && $listed['version'] === $version, 'Stalwart 1.x alias flag normalized');
+foreach (['disable', 'create'] as $op) {
+    $api = client(array_merge(alias_responses($v1), [response('x:Account/set', ['updated' => ['my-account' => null]])]), $history);
+    $api->save_alias($op, rcube_stalwart_client::alias_key($account['aliases'][0]), 'news', '', $version);
+    $aliases = json_decode((string) $history[3]['request']->getBody(), true)['methodCalls'][0][1]['update']['my-account']['aliases'];
+    $written = $op === 'create' ? $aliases[2] : $aliases[0];
+    check($written['enable'] === ($op === 'create') && !array_key_exists('enabled', $written)
+        && !array_key_exists('enabled', $aliases[1]) && $aliases[1]['enable'] === false, 'Stalwart 1.x alias flag written: ' . $op);
+}
+$empty = $account;
+$empty['aliases'] = [];
+$api = client(array_merge(alias_responses($empty), [response('x:Account/set', ['updated' => ['my-account' => null]])]), $history);
+$api->save_alias('create', '', 'news', '', hash('sha256', json_encode([$empty['id'], []])));
+$aliases = json_decode((string) $history[3]['request']->getBody(), true)['methodCalls'][0][1]['update']['my-account']['aliases'];
+check($aliases === [['name' => 'news', 'domainId' => 'domain1', 'description' => null]], 'First alias relies on the server default');
 foreach (['USER' => 'aliasexists', 'CONTACT' => 'aliasexists', 'bad@outside.test' => 'invalidalias', '<script>' => 'invalidalias'] as $name => $error) {
     $api = client(alias_responses($account), $history);
     fails(function () use ($api, $name, $version) { $api->save_alias('create', '', $name, '', $version); }, $error);

@@ -225,13 +225,22 @@ class rcube_stalwart_client
             throw new RuntimeException('responseerror');
         }
         $domain_ids = [$account['domainId']];
-        foreach ($account['aliases'] as $alias) {
+        $account['alias_flag'] = null;
+        foreach ($account['aliases'] as $index => $alias) {
+            // Stalwart 1.x names the flag "enable"; 0.16 used "enabled".
+            $flag = is_array($alias) && array_key_exists('enable', $alias) ? 'enable' : 'enabled';
             if (!is_array($alias) || !is_string($alias['domainId'] ?? null)
-                || !is_string($alias['name'] ?? null) || !is_bool($alias['enabled'] ?? null)
+                || !is_string($alias['name'] ?? null) || !is_bool($alias[$flag] ?? null)
                 || (isset($alias['description']) && !is_string($alias['description']))
             ) {
                 throw new RuntimeException('responseerror');
             }
+            if ($flag === 'enable') {
+                $alias['enabled'] = $alias['enable'];
+                unset($alias['enable']);
+                $account['aliases'][$index] = $alias;
+            }
+            $account['alias_flag'] = $flag;
             $domain_ids[] = $alias['domainId'];
         }
         $domains = $this->request('x:Domain/get', [
@@ -299,9 +308,19 @@ class rcube_stalwart_client
                 throw new RuntimeException('itemnotfound');
             }
         }
+        // Write the flag under the server's name; new aliases on an empty list use the server default (enabled).
+        $patch = [];
+        foreach ($aliases as $alias) {
+            $enabled = $alias['enabled'];
+            unset($alias['enabled']);
+            if ($account['alias_flag'] !== null) {
+                $alias[$account['alias_flag']] = $enabled;
+            }
+            $patch[] = $alias;
+        }
         // Preserve other aliases and every unrelated account property.
         $result = $this->request('x:Account/set', ['update' => [
-            $account['id'] => ['aliases' => (object) array_values($aliases)],
+            $account['id'] => ['aliases' => (object) $patch],
         ]]);
         $this->check_updated($result, $account['id']);
     }
