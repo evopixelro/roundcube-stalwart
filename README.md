@@ -268,6 +268,27 @@ code to the password.
 | Public keys | `sysAccountSettingsGet`, `sysPublicKeyGet`, `sysPublicKeyQuery`, `sysPublicKeyCreate`, `sysPublicKeyUpdate`, `sysPublicKeyDestroy` |
 | Masked email | `sysAccountSettingsGet`, `sysMaskedEmailGet`, `sysMaskedEmailQuery`, `sysMaskedEmailCreate`, `sysMaskedEmailUpdate`, `sysMaskedEmailDestroy`; Enterprise license |
 
+### External identity provider (OpenID Connect directory)
+
+When Stalwart authenticates through an OpenID Connect directory and Roundcube signs
+in with its standard `oauth_*` settings, Stalwart limits the provider's tokens to
+their scopes. Create these scopes at the provider and add them to `oauth_scope`:
+
+- `urn:ietf:params:oauth:scope:mail` for IMAP, SMTP and ManageSieve
+- `urn:stalwart:oauth:scope:security` for application passwords
+- `urn:stalwart:oauth:scope:settings` for public keys
+
+A scoped token cannot create a credential that inherits the whole account, so set
+`stalwart_app_passwords_permissions` to the rights a mail client needs:
+
+```php
+$config['stalwart_app_passwords_permissions'] = [
+    'authenticate', 'emailSend', 'emailReceive', 'imapAuthenticate', /* … */ 'sieveAuthenticate',
+];
+```
+
+Password and TOTP pages do not apply: the provider owns those credentials.
+
 IMAP/SMTP permissions are also needed for Webmail. The plugin never grants
 permissions and accepts no submitted account ID. Registry queries and mutations
 verify ownership, including for accounts with impersonation privileges. The
