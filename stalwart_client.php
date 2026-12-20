@@ -3,7 +3,7 @@
 require_once __DIR__ . '/stalwart_config.php';
 
 /**
- * User-scoped Stalwart 0.16 account API client.
+ * User-scoped Stalwart account API client.
  * No administrator credentials or account IDs are accepted from the browser.
  */
 class rcube_stalwart_client
@@ -12,8 +12,9 @@ class rcube_stalwart_client
     private $authorization;
     private $password;
     private $http;
+    private $server_version;
 
-    public function __construct($url, array $authorization, $http = null)
+    public function __construct($url, array $authorization, $http = null, $server_version = rcube_stalwart_config::DEFAULT_SERVER_VERSION)
     {
         $parts = is_string($url) ? parse_url($url) : false;
         if (!$parts || ($parts['scheme'] ?? '') !== 'https' || empty($parts['host'])
@@ -24,6 +25,7 @@ class rcube_stalwart_client
         }
 
         $this->url = $url;
+        $this->server_version = $server_version;
         if (isset($authorization['token']) && is_string($authorization['token']) && $authorization['token'] !== '') {
             $this->authorization = 'Bearer ' . $authorization['token'];
         }
@@ -65,23 +67,25 @@ class rcube_stalwart_client
         rcube_stalwart_config::check_session($rc);
 
         if (!empty($_SESSION['oauth_token'])) {
-            if (!empty($_SESSION['oauth_token']['stalwart_login']) && !$rc->oauth->is_token_valid()) {
-                throw new RuntimeException('authenticationerror');
-            }
-            // In Roundcube 1.6 this method reports a successful refresh, not an unexpired token.
-            if (isset($_SESSION['oauth_token']['expires']) && $_SESSION['oauth_token']['expires'] < time()
-                && !$rc->oauth->is_token_valid()
+            // Roundcube 1.6 only reports a successful refresh. 1.7 also checks revocation.
+            $embedded = !empty($_SESSION['oauth_token']['stalwart_login']);
+            $expired = isset($_SESSION['oauth_token']['expires']) && $_SESSION['oauth_token']['expires'] < time();
+            if (($embedded || $expired || defined('rcmail_oauth::TOKEN_STILL_VALID'))
+                && (empty($rc->oauth) || !$rc->oauth->is_token_valid())
             ) {
                 throw new RuntimeException('authenticationerror');
             }
             $token = $_SESSION['oauth_token']['access_token'] ?? '';
-            if (!empty($_SESSION['oauth_token']['stalwart_login'])) {
+            if ($embedded) {
                 $token = $rc->decrypt($token);
             }
             else if ($token === '') {
-                // Roundcube's redirect OAuth keeps the access token only as the encrypted session password.
+                // Roundcube 1.7 stores the refreshed bearer in the encrypted session password.
                 $session = $rc->decrypt($_SESSION['password'] ?? '');
-                $token = is_string($session) && stripos($session, 'Bearer ') === 0 ? trim(substr($session, 7)) : '';
+                if (!is_string($session) || !preg_match('/^Bearer ([^\x00-\x20\x7f]+)$/iD', $session, $match)) {
+                    throw new RuntimeException('authenticationerror');
+                }
+                $token = $match[1];
             }
             $authorization = ['token' => $token];
         }
@@ -92,7 +96,7 @@ class rcube_stalwart_client
             ];
         }
 
-        return new self($rc->config->get('stalwart_api_url'), $authorization);
+        return new self($rc->config->get('stalwart_api_url'), $authorization, null, rcube_stalwart_config::server_version($rc->config));
     }
 
     public function uses_account_password($current)
@@ -231,6 +235,8 @@ class rcube_stalwart_client
             $flag = is_array($alias) && array_key_exists('enable', $alias) ? 'enable' : 'enabled';
             if (!is_array($alias) || !is_string($alias['domainId'] ?? null)
                 || !is_string($alias['name'] ?? null) || !is_bool($alias[$flag] ?? null)
+                || ($flag === 'enable' && array_key_exists('enabled', $alias))
+                || ($account['alias_flag'] !== null && $flag !== $account['alias_flag'])
                 || (isset($alias['description']) && !is_string($alias['description']))
             ) {
                 throw new RuntimeException('responseerror');
@@ -335,9 +341,19 @@ class rcube_stalwart_client
         return $this->owned_resources('PublicKey', ['description', 'createdAt', 'expiresAt'], $page);
     }
 
+    private function masked_email_flag()
+    {
+        return version_compare($this->server_version, '1.0.0', '>=') ? 'enable' : 'enabled';
+    }
+
     public function masked_email($page = 0)
     {
-        return $this->owned_resources('MaskedEmail', ['description', 'email', 'enabled', 'forDomain', 'createdAt', 'expiresAt'], $page);
+        return $this->owned_resources('MaskedEmail', ['description', 'email', $this->masked_email_flag(), 'forDomain', 'createdAt', 'expiresAt'], $page);
+    }
+
+    public function allows_key_expiry()
+    {
+        return version_compare($this->server_version, '1.0.2', '<');
     }
 
     public function create_public_key($description, $key, $expires)
@@ -347,10 +363,13 @@ class rcube_stalwart_client
             'description' => $this->description($description),
             'key' => rcube_stalwart_public_key::validate($key),
         ];
-        // Stalwart 1.x derives addresses and expiry from the key and rejects them as server-set.
-        $expiry = $this->expiry($expires);
-        if ($expiry !== null) {
-            $object['expiresAt'] = $expiry;
+        // Since 1.0.2 Stalwart derives both properties from the key.
+        if ($this->allows_key_expiry()) {
+            $object['expiresAt'] = $this->expiry($expires);
+            $object['emailAddresses'] = new stdClass();
+        }
+        else if ($expires !== null && $expires !== '') {
+            throw new RuntimeException('invalidexpiry');
         }
         $this->create_resource('PublicKey', $object);
     }
@@ -389,7 +408,7 @@ class rcube_stalwart_client
         if ($domain !== '' && (!filter_var($domain, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) || strlen($domain) > 253)) {
             throw new RuntimeException('invalidsitedomain');
         }
-        $object = ['enabled' => true, 'description' => $this->description($description), 'expiresAt' => $this->expiry($expires)];
+        $object = [$this->masked_email_flag() => true, 'description' => $this->description($description), 'expiresAt' => $this->expiry($expires)];
         if ($prefix !== '') {
             $object['emailPrefix'] = strtolower($prefix);
         }
@@ -416,7 +435,7 @@ class rcube_stalwart_client
                 throw new RuntimeException('maskedexpired');
             }
             $result = $this->request('x:MaskedEmail/set', ['accountId' => $settings['accountId'], 'update' => [
-                $id => ['enabled' => $operation === 'enable'],
+                $id => [$this->masked_email_flag() => $operation === 'enable'],
             ]]);
             $this->check_updated($result, $id);
         }
@@ -472,12 +491,17 @@ class rcube_stalwart_client
                 throw new RuntimeException('responseerror');
             }
             $items = $this->items($objects);
-            foreach ($items as $item) {
+            foreach ($items as $index => $item) {
                 // Account-scoped responses omit the owner on individual objects.
                 if ((isset($item['accountId']) && $item['accountId'] !== $settings['accountId'])
                     || !in_array($item['id'], $ids, true)
                 ) {
                     throw new RuntimeException('responseerror');
+                }
+                if ($type === 'MaskedEmail' && $this->masked_email_flag() === 'enable') {
+                    $item['enabled'] = $item['enable'] ?? null;
+                    unset($item['enable']);
+                    $items[$index] = $item;
                 }
                 $this->validate_resource($type, $item);
             }

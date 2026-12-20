@@ -13,6 +13,8 @@ class rcube_stalwart_auth
     private $redirect_uri;
     private $http;
     private $host;
+    private $server_version;
+    private $scope = 'openid offline_access urn:ietf:params:oauth:scope:mail';
 
     public function __construct($config, $http = null)
     {
@@ -29,6 +31,18 @@ class rcube_stalwart_auth
                 || isset($parts['fragment']) || preg_match('/[\x00-\x20\\\\]/', $url)
             ) {
                 throw new RuntimeException('loginconfigurationerror');
+            }
+        }
+        $this->server_version = rcube_stalwart_config::server_version($config);
+        if (version_compare($this->server_version, '1.0.3', '>=')) {
+            // Request account scopes only for the features enabled on this server.
+            if ($config->get('stalwart_twofactor_enabled') || $config->get('stalwart_app_passwords_enabled')
+                || $config->get('password_driver') === 'stalwart'
+            ) {
+                $this->scope .= ' urn:stalwart:oauth:scope:security';
+            }
+            if ($config->get('stalwart_public_keys_enabled') || $config->get('stalwart_masked_email_enabled')) {
+                $this->scope .= ' urn:stalwart:oauth:scope:settings';
             }
         }
         $this->client_id = $config->get('stalwart_login_client_id', '');
@@ -76,13 +90,21 @@ class rcube_stalwart_auth
         ) {
             throw new RuntimeException('credentialserror');
         }
-        $request = [
-            'type' => 'authCode', 'accountName' => $username, 'accountSecret' => $password,
-            'clientId' => $this->client_id, 'redirectUri' => $this->redirect_uri,
-            'scope' => 'openid offline_access urn:ietf:params:oauth:scope:mail',
-            'codeChallenge' => rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '='),
-            'codeChallengeMethod' => 'S256',
-        ];
+        $request = ['type' => 'authCode', 'accountName' => $username, 'accountSecret' => $password];
+        $challenge = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
+        if (version_compare($this->server_version, '1.0.0', '>=')) {
+            $state = bin2hex(random_bytes(16));
+            $request['query'] = http_build_query([
+                'response_type' => 'code', 'client_id' => $this->client_id, 'redirect_uri' => $this->redirect_uri,
+                'scope' => $this->scope, 'state' => $state, 'code_challenge' => $challenge, 'code_challenge_method' => 'S256',
+            ], '', '&', PHP_QUERY_RFC3986);
+        }
+        else {
+            $request += [
+                'clientId' => $this->client_id, 'redirectUri' => $this->redirect_uri, 'scope' => $this->scope,
+                'codeChallenge' => $challenge, 'codeChallengeMethod' => 'S256',
+            ];
+        }
         if ($code !== '') {
             $request['mfaToken'] = $code;
         }
@@ -93,15 +115,25 @@ class rcube_stalwart_auth
         if (($result['type'] ?? '') === 'failure') {
             throw new RuntimeException('credentialserror');
         }
-        if (($result['type'] ?? '') !== 'authenticated'
-            || !is_string($result['client_code'] ?? null) || $result['client_code'] === ''
-            || ($result['iss'] ?? null) !== $this->issuer
-        ) {
+        if (($result['type'] ?? '') === 'consentRequired') {
+            // Embedded login must never grant consent on the user's behalf.
+            throw new RuntimeException('loginconfigurationerror');
+        }
+        if (($result['type'] ?? '') !== 'authenticated') {
             throw new RuntimeException('loginresponseerror');
+        }
+        if (isset($state)) {
+            $grant = $this->authorization_code($result['location'] ?? null, $state);
+        }
+        else {
+            $grant = $result['client_code'] ?? null;
+            if (!is_string($grant) || $grant === '' || ($result['iss'] ?? null) !== $this->issuer) {
+                throw new RuntimeException('loginresponseerror');
+            }
         }
 
         $token = $this->token([
-            'grant_type' => 'authorization_code', 'code' => $result['client_code'],
+            'grant_type' => 'authorization_code', 'code' => $grant,
             'redirect_uri' => $this->redirect_uri, 'code_verifier' => $verifier,
         ]);
         $identity = $this->request('/auth/userinfo', [
@@ -115,6 +147,32 @@ class rcube_stalwart_auth
             throw new RuntimeException('loginresponseerror');
         }
         return ['username' => $user, 'token' => $token];
+    }
+
+    /**
+     * Validate the Stalwart 1.x callback locally without following the redirect.
+     */
+    private function authorization_code($location, $state)
+    {
+        $prefix = $this->redirect_uri . '?';
+        if (!is_string($location) || strpos($location, $prefix) !== 0 || strpos($location, '#') !== false) {
+            throw new RuntimeException('loginresponseerror');
+        }
+
+        $params = [];
+        foreach (explode('&', substr($location, strlen($prefix))) as $pair) {
+            $parts = explode('=', $pair, 2);
+            if (count($parts) !== 2 || isset($params[$parts[0]]) || !in_array($parts[0], ['code', 'state', 'iss'], true)) {
+                throw new RuntimeException('loginresponseerror');
+            }
+            $params[$parts[0]] = urldecode($parts[1]);
+        }
+        if (($params['iss'] ?? null) !== $this->issuer || !hash_equals($state, $params['state'] ?? '')
+            || empty($params['code']) || preg_match('/[\x00-\x20\x7f]/', $params['code'])
+        ) {
+            throw new RuntimeException('loginresponseerror');
+        }
+        return $params['code'];
     }
 
     public function refresh($refresh_token)

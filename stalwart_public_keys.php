@@ -11,7 +11,8 @@ class rcube_stalwart_public_keys extends rcube_stalwart_page
 
     protected function build()
     {
-        $result = rcube_stalwart_client::from_session($this->rc)->public_keys(rcube_utils::get_input_string('_page', rcube_utils::INPUT_GET));
+        $client = rcube_stalwart_client::from_session($this->rc);
+        $result = $client->public_keys(rcube_utils::get_input_string('_page', rcube_utils::INPUT_GET));
         $content = html::p('hint', $this->text('keyhelp'));
         $table = new html_table(['cols' => 2, 'class' => 'propform']);
         $name = new html_inputfield(['name' => '_description', 'id' => 'stalwart-key-name', 'maxlength' => 200, 'required' => true]);
@@ -20,9 +21,11 @@ class rcube_stalwart_public_keys extends rcube_stalwart_page
         $key = new html_textarea(['name' => '_key', 'id' => 'stalwart-key', 'rows' => 8, 'cols' => 60, 'maxlength' => 16384, 'required' => true, 'spellcheck' => 'false', 'autocomplete' => 'off']);
         $table->add('title', html::label('stalwart-key', $this->text('publickey')));
         $table->add(null, $key->show() . html::p('hint', $this->text('keyformat')));
-        $expires = new html_inputfield(['type' => 'date', 'name' => '_expires', 'id' => 'stalwart-key-expires', 'min' => gmdate('Y-m-d', time() + 86400)]);
-        $table->add('title', html::label('stalwart-key-expires', $this->text('expires')));
-        $table->add(null, $expires->show() . html::p('hint', $this->text('expiryhelp')));
+        if ($client->allows_key_expiry()) {
+            $expires = new html_inputfield(['type' => 'date', 'name' => '_expires', 'id' => 'stalwart-key-expires', 'min' => gmdate('Y-m-d', time() + 86400)]);
+            $table->add('title', html::label('stalwart-key-expires', $this->text('expires')));
+            $table->add(null, $expires->show() . html::p('hint', $this->text('expiryhelp')));
+        }
         $content .= $this->form(['_operation' => 'create'], $table->show()
             . html::p('formbuttons', $this->button('importkey', null, true)), 'stalwart-key-create');
         $content .= html::tag('h2', null, $this->text('existingkeys'));

@@ -30,11 +30,20 @@ foreach (['', str_repeat('x', 16385), $pem . $pem, str_replace('BEGIN CERTIFICAT
     "-----BEGIN PGP PUBLIC KEY BLOCK-----\n" . base64_encode(chr(0xc6) . chr(255) . 'x') . "\n-----END PGP PUBLIC KEY BLOCK-----"] as $invalid) {
     fails(function () use ($invalid) { rcube_stalwart_public_key::validate($invalid); }, 'invalidpublickey');
 }
-$api = client([own_settings(), response('x:PublicKey/set', ['created' => ['new' => ['id' => 'key1']]])], $history);
-$api->create_public_key(' Personal ', $pgp, '');
-$args = request_args($history, 1);
-check($args['accountId'] === 'own' && $args['create']['new']['description'] === 'Personal', 'Public key created for signed-in account');
-check(array_keys($args['create']['new']) === ['description', 'key'] && $args['create']['new']['key'] === rcube_stalwart_public_key::validate($pgp), 'Public key sends no server-set addresses or empty expiry');
+foreach (['0.16.26', '1.0.1', '1.0.2', '1.2.3'] as $version) {
+    $api = client([own_settings(), response('x:PublicKey/set', ['created' => ['new' => ['id' => 'key1']]])], $history, null, $version);
+    $api->create_public_key(' Personal ', $pgp, '');
+    $args = request_args($history, 1);
+    $expected = ['description' => 'Personal', 'key' => rcube_stalwart_public_key::validate($pgp)];
+    if (in_array($version, ['0.16.26', '1.0.1'], true)) {
+        $expected += ['expiresAt' => null, 'emailAddresses' => []];
+    }
+    else {
+        fails(function () use ($api, $pgp) { $api->create_public_key('Personal', $pgp, '2099-01-01'); }, 'invalidexpiry');
+        check(count($history) === 2, 'Server-set expiry rejected before sending a request');
+    }
+    check($args['accountId'] === 'own' && $args['create']['new'] === $expected, 'Public key properties for Stalwart ' . $version);
+}
 $api = client([own_settings(), response('x:PublicKey/set', ['created' => ['new' => ['id' => 'key2']]])], $history);
 $api->create_public_key('Personal', $pgp, '2099-01-01');
 check(request_args($history, 1)['create']['new']['expiresAt'] === '2099-01-01T00:00:00Z', 'Explicit public key expiry still sent');
@@ -111,6 +120,25 @@ foreach (['disable', 'enable', 'delete'] as $op) {
     $api->update_masked_email($op, 'mask1');
     check(request_args($history, 2) === ($op === 'delete' ? ['accountId' => 'own', 'destroy' => ['mask1']] : ['accountId' => 'own', 'update' => ['mask1' => ['enabled' => $op === 'enable']]]), 'Individual masked address ' . $op);
 }
+$v1 = $masked;
+unset($v1['enabled']);
+$v1['enable'] = false;
+$query = response('x:MaskedEmail/query', ['accountId' => 'own', 'ids' => ['mask1']]);
+$get = response('x:MaskedEmail/get', ['accountId' => 'own', 'list' => [$v1]]);
+$api = client([own_settings(), $query, $get], $history, null, '1.0.0');
+$item = $api->masked_email()['items'][0];
+$properties = request_args($history, 2)['properties'];
+check(in_array('enable', $properties, true) && !in_array('enabled', $properties, true), 'Stalwart 1.x masked email properties');
+check($item['enabled'] === false && !isset($item['enable']), 'Disabled masked address normalized for display');
+$api = client([own_settings(), response('x:MaskedEmail/set', ['created' => ['new' => ['id' => 'mask1']]])], $history, null, '1.2.3');
+$api->create_masked_email('Shop', '', '', '');
+check(request_args($history, 1)['create']['new'] === ['enable' => true, 'description' => 'Shop', 'expiresAt' => null], 'Stalwart 1.x masked address creation');
+$api = client([own_settings(), response('x:MaskedEmail/get', ['accountId' => 'own', 'list' => [$v1]]), response('x:MaskedEmail/set', ['updated' => ['mask1' => null]])], $history, null, '1.2.3');
+$api->update_masked_email('enable', 'mask1');
+check(request_args($history, 2)['update'] === ['mask1' => ['enable' => true]], 'Stalwart 1.x masked address update');
+$v1['enable'] = 'false';
+$api = client([own_settings(), response('x:MaskedEmail/query', ['accountId' => 'own', 'ids' => ['mask1']]), response('x:MaskedEmail/get', ['accountId' => 'own', 'list' => [$v1]])], $history, null, '1.2.3');
+fails(function () use ($api) { $api->masked_email(); }, 'responseerror');
 $masked['expiresAt'] = '2020-01-01T00:00:00Z';
 $api = client([own_settings(), response('x:MaskedEmail/get', ['accountId' => 'own', 'list' => [$masked]])], $history);
 fails(function () use ($api) { $api->update_masked_email('enable', 'mask1'); }, 'maskedexpired');

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.6 - 2026-12-21
+
+- Support external OpenID Connect sessions and scoped application passwords ([#1](https://github.com/evopixelro/roundcube-stalwart/pull/1) by @marc0777).
+- Add Stalwart 1.x embedded login while retaining the 0.16 authorization flow.
+- Configure server versions and application password permissions per IMAP server.
+- Handle version-specific alias, masked email and public key properties.
+- Extend compatibility checks for Roundcube 1.6 and 1.7, including OAuth token renewal.
+
 ## 1.1.4 - 2026-11-25
 
 - Update the password-session test adapter for the OAuth cache and HTTP client used by Roundcube 1.7.7.

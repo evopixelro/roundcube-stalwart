@@ -82,6 +82,26 @@ foreach (['first', 'second', 'classic'] as $server) {
     }
 }
 
+// A host can replace the global list or explicitly restore permission inheritance.
+$custom = $values;
+$custom['stalwart_app_passwords_permissions'] = ['authenticate'];
+$custom['stalwart_hosts']['ssl://first.example.test:993']['app_passwords_permissions'] = null;
+$custom['stalwart_hosts']['ssl://second.example.test:993']['server_version'] = '1.2.3';
+$custom['stalwart_hosts']['ssl://second.example.test:993']['app_passwords_permissions'] = ['authenticate', 'imapAuthenticate'];
+foreach (['first', 'second'] as $server) {
+    $_GET = ['_host' => 'ssl://' . $server . '.example.test:993'];
+    $rc = new server_app($custom, 0);
+    rcube_stalwart_config::apply($rc);
+    $expected = $server === 'first' ? null : ['authenticate', 'imapAuthenticate'];
+    config_check($rc->config->get('stalwart_app_passwords_permissions') === $expected, 'Per-server credential permissions');
+    config_check(rcube_stalwart_config::server_version($rc->config) === ($server === 'first' ? '0.16.26' : '1.2.3'), 'Per-server API version');
+}
+unset($custom['stalwart_hosts']['ssl://second.example.test:993']['app_passwords_permissions']);
+$rc = new server_app($custom, 0);
+rcube_stalwart_config::apply($rc);
+config_check($rc->config->get('stalwart_app_passwords_permissions') === ['authenticate'], 'Missing list inherits global setting');
+config_rejected(function () { rcube_stalwart_config::server_version(new server_config(['stalwart_server_version' => '1.x'])); }, 'configurationerror');
+
 // Once authenticated, a query string cannot switch the API destination.
 foreach (['first', 'second'] as $server) {
     $_SESSION = ['storage_host' => $server . '.example.test', 'storage_port' => 993, 'storage_ssl' => 'ssl', 'password' => 'dummy'];
@@ -92,7 +112,9 @@ foreach (['first', 'second'] as $server) {
     rcube_stalwart_config::apply($rc);
     $client = rcube_stalwart_client::from_session($rc);
     $url = new ReflectionProperty($client, 'url');
-    $url->setAccessible(true);
+    if (PHP_VERSION_ID < 80100) {
+        $url->setAccessible(true);
+    }
     config_check($url->getValue($client) === 'https://' . $server . '.example.test/jmap', 'Settings API comes from authenticated session');
     $binding = rcube_stalwart_config::binding($rc);
     $_SERVER['REQUEST_METHOD'] = 'POST';

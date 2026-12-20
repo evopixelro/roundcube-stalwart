@@ -122,7 +122,9 @@ function login_fixture($mfa = true)
     $api = new login_api();
     $api->mfa = $mfa;
     $property = new ReflectionProperty($login, 'client');
-    $property->setAccessible(true);
+    if (PHP_VERSION_ID < 80100) {
+        $property->setAccessible(true);
+    }
     $property->setValue($login, $api);
     $rc->oauth = new rcube_stalwart_oauth($api);
     $_SESSION = ['temp' => true];

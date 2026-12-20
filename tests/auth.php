@@ -35,12 +35,12 @@ function auth_config(array $values = [])
         }
     };
 }
-function auth_client(array $responses, &$history)
+function auth_client(array $responses, &$history, array $config = [])
 {
     $history = [];
     $stack = HandlerStack::create(new MockHandler($responses));
     $stack->push(Middleware::history($history));
-    return new rcube_stalwart_auth(auth_config(), new Client(['handler' => $stack]));
+    return new rcube_stalwart_auth(auth_config($config), new Client(['handler' => $stack]));
 }
 function auth_response(array $data)
 {
@@ -84,6 +84,60 @@ foreach (['', '123456'] as $code) {
         auth_check($entry['options']['timeout'] === 15 && $entry['options']['connect_timeout'] === 5, 'Bounded network calls');
     }
 }
+
+$config = ['stalwart_server_version' => '1.0.0'];
+$api = auth_client([auth_response(['type' => 'mfaRequired'])], $history, $config);
+auth_check($api->authorize('user', 'dummy', $verifier) === null, 'Stalwart 1.x MFA challenge');
+$scope = 'openid offline_access urn:ietf:params:oauth:scope:mail';
+foreach ([
+    ['1.0.2', ['stalwart_twofactor_enabled' => true], ''],
+    ['1.0.3', ['password_driver' => 'stalwart'], ' urn:stalwart:oauth:scope:security'],
+    ['1.2.3', ['stalwart_public_keys_enabled' => true], ' urn:stalwart:oauth:scope:settings'],
+    ['1.2.3', ['stalwart_app_passwords_enabled' => true, 'stalwart_masked_email_enabled' => true],
+        ' urn:stalwart:oauth:scope:security urn:stalwart:oauth:scope:settings'],
+] as [$version, $features, $extra]) {
+    $api = auth_client([auth_response(['type' => 'mfaRequired'])], $history, ['stalwart_server_version' => $version] + $features);
+    $api->authorize('user', 'dummy', $verifier);
+    $body = json_decode((string) $history[0]['request']->getBody(), true);
+    parse_str($body['query'], $query);
+    auth_check($query['scope'] === $scope . $extra, 'Request only the configured scopes for Stalwart ' . $version);
+}
+
+$callback = function ($request) use ($verifier) {
+    $body = json_decode((string) $request->getBody(), true);
+    parse_str($body['query'], $query);
+    auth_check($body['type'] === 'authCode' && $body['mfaToken'] === '123456' && !isset($body['clientId']), 'Stalwart 1.x authorization request');
+    auth_check($query['response_type'] === 'code' && $query['client_id'] === 'roundcube-test'
+        && $query['redirect_uri'] === 'https://webmail.example.test/index.php/login/oauth', 'Registered client and callback');
+    auth_check($query['code_challenge'] === rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=')
+        && $query['code_challenge_method'] === 'S256' && strlen($query['state']) === 32
+        && strpos($body['query'], 'dummy') === false, 'PKCE and state without credentials');
+    return $query['redirect_uri'] . '?' . http_build_query([
+        'code' => 'one-use-code', 'state' => $query['state'], 'iss' => 'https://mail.example.test',
+    ], '', '&', PHP_QUERY_RFC3986);
+};
+$authorize = function ($request) use ($callback) {
+    return auth_response(['type' => 'authenticated', 'location' => $callback($request)]);
+};
+$api = auth_client([$authorize, auth_response($token), auth_response($identity)], $history, $config);
+$result = $api->authorize('alias@example.test', 'dummy', $verifier, '123456');
+parse_str((string) $history[1]['request']->getBody(), $exchange);
+auth_check($result['token'] === $token && $exchange['code'] === 'one-use-code'
+    && $exchange['code_verifier'] === $verifier && count($history) === 3, 'Stalwart 1.x callback exchanged locally');
+foreach (['/oauth?' => '/other?', 'state=' => 'state=other', 'iss=' => 'iss=other', 'code=one-use-code&' => '',
+    'code=' => 'code=duplicate&code=', 'one-use-code' => 'one-use-code#fragment'] as $original => $replacement) {
+    $invalid = function ($request) use ($callback, $original, $replacement) {
+        $location = str_replace($original, $replacement, $callback($request));
+        return auth_response(['type' => 'authenticated', 'location' => $location]);
+    };
+    $api = auth_client([$invalid], $history, $config);
+    auth_fails(function () use ($api, $verifier) { $api->authorize('user', 'dummy', $verifier, '123456'); }, 'loginresponseerror');
+    auth_check(count($history) === 1, 'Invalid callback rejected before token exchange');
+}
+$api = auth_client([auth_response(['type' => 'consentRequired'])], $history, ['stalwart_server_version' => '1.2.3']);
+auth_fails(function () use ($api, $verifier) { $api->authorize('user', 'dummy', $verifier); }, 'loginconfigurationerror');
+auth_check(count($history) === 1, 'Interactive consent is never accepted automatically');
+
 foreach ([['type' => 'failure'], $grant + ['unused' => true]] as $response) {
     if ($response['type'] !== 'failure') {
         $response['iss'] = 'https://wrong.example.test';

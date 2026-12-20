@@ -6,15 +6,18 @@
 $config['stalwart_enabled'] = false;
 // Single-server JMAP endpoint, for example https://mail.example.org/jmap. HTTPS is required.
 $config['stalwart_api_url'] = '';
+// Set the installed Stalwart version for 1.x login, public keys and masked email.
+$config['stalwart_server_version'] = '0.16.26';
 
 // Settings per IMAP server, using exact addresses from Roundcube's imap_host.
 // Unlisted servers do not use this plugin. Null keeps single-server settings.
 // Multiple IMAP servers require a map; API URLs and client credentials are not inherited.
-// Feature flags inherit the defaults below unless overridden in an entry.
+// Feature flags, server version and app password permissions inherit global defaults.
 // Entry keys omit the stalwart_ prefix used by the single-server options.
 // $config['stalwart_hosts'] = [
 //     'ssl://mail.example.org:993' => [
 //         'api_url' => 'https://mail.example.org/jmap',
+//         'server_version' => '1.2.3',
 //         'twofactor_enabled' => true,
 //         'password_driver' => 'stalwart',
 //     ],
@@ -22,7 +25,7 @@ $config['stalwart_api_url'] = '';
 $config['stalwart_hosts'] = null;
 
 // Optional sign-in inside Roundcube, with a TOTP step when enabled on the account.
-// Requires Stalwart 0.16.26. Account settings also work without this login mode.
+// Use Stalwart's internal directory and a client that needs no interactive consent.
 // Register a dedicated OAuth client and its exact HTTPS redirect URI on Stalwart.
 // Use this mode only on servers without active Roundcube redirect OAuth.
 // Short usernames follow username_domain and username_domain_forced in Roundcube's main configuration.
@@ -41,8 +44,8 @@ $config['stalwart_login_redirect_uri'] = '';
 $config['stalwart_twofactor_enabled'] = false;
 // Create and revoke passwords for mail clients.
 $config['stalwart_app_passwords_enabled'] = false;
-// Null: new app passwords inherit the account's permissions. A list grants only those (Replace);
-// required with scoped OAuth tokens, e.g. Roundcube redirect OAuth via an OpenID Connect directory.
+// Null inherits the account's permissions. A non-empty list replaces them.
+// Scoped OAuth tokens require an explicit list. See README.md.
 $config['stalwart_app_passwords_permissions'] = null;
 // Requires existing account-administration permissions. See README.md.
 $config['stalwart_aliases_enabled'] = false;

@@ -31,12 +31,12 @@ function response($method, array $result)
 {
     return new Response(200, [], json_encode(['methodResponses' => [[$method, $result, 'stalwart']]]));
 }
-function client(array $responses, &$history, $authorization = null)
+function client(array $responses, &$history, $authorization = null, $server_version = '0.16.26')
 {
     $history = [];
     $stack = HandlerStack::create(new MockHandler($responses));
     $stack->push(Middleware::history($history));
-    return new rcube_stalwart_client('https://mail.example.test/jmap', $authorization ?: ['token' => 'dummy-user-token'], new Client(['handler' => $stack]));
+    return new rcube_stalwart_client('https://mail.example.test/jmap', $authorization ?: ['token' => 'dummy-user-token'], new Client(['handler' => $stack]), $server_version);
 }
 function fails($callback, $expected)
 {
@@ -132,12 +132,18 @@ class rcmail_oauth
 {
     public static $calls = 0;
     public static $refresh = false;
+    public static $redirect = false;
     public static function get_instance() { return new self(); }
     public function is_token_valid()
     {
         self::$calls++;
         if (self::$refresh) {
-            $_SESSION['oauth_token']['access_token'] = 'refreshed-dummy-token';
+            if (self::$redirect) {
+                $_SESSION['password'] = 'Bearer refreshed-redirect-token';
+            }
+            else {
+                $_SESSION['oauth_token']['access_token'] = 'refreshed-dummy-token';
+            }
             $_SESSION['oauth_token']['expires'] = time() + 60;
         }
         return self::$refresh;
@@ -169,16 +175,27 @@ rcmail_oauth::$refresh = true;
 check(rcube_stalwart_client::from_session($rc) instanceof rcube_stalwart_client, 'Expired OAuth token refreshed');
 check($_SESSION['oauth_token']['access_token'] === 'refreshed-dummy-token', 'Uses updated session token');
 
-// Roundcube redirect OAuth drops access_token from oauth_token and keeps "Bearer <token>" as the session password.
+// Roundcube 1.7 keeps the bearer in the encrypted session password.
 rcmail_oauth::$refresh = false;
 $_SESSION['oauth_token'] = ['expires' => time() + 60];
 $_SESSION['password'] = 'Bearer core-oauth-token';
 $core = rcube_stalwart_client::from_session($rc);
-$authorization = (new ReflectionProperty($core, 'authorization'));
-$authorization->setAccessible(true);
+$authorization = new ReflectionProperty($core, 'authorization');
+if (PHP_VERSION_ID < 80100) {
+    $authorization->setAccessible(true);
+}
 check($authorization->getValue($core) === 'Bearer core-oauth-token', 'Core OAuth token read from session password');
-$_SESSION['password'] = 'not-a-bearer';
+$_SESSION['oauth_token']['expires'] = time() - 60;
 fails(function () use ($rc) { rcube_stalwart_client::from_session($rc); }, 'authenticationerror');
+rcmail_oauth::$redirect = rcmail_oauth::$refresh = true;
+$core = rcube_stalwart_client::from_session($rc);
+check($authorization->getValue($core) === 'Bearer refreshed-redirect-token', 'Use session password after redirect OAuth refresh');
+check(!isset($_SESSION['oauth_token']['access_token']), 'Redirect OAuth refresh does not expose a token in session metadata');
+rcmail_oauth::$redirect = rcmail_oauth::$refresh = false;
+foreach (['not-a-bearer', 'Bearer ', 'Bearer first second', "Bearer injected\r\nHeader"] as $password) {
+    $_SESSION['password'] = $password;
+    fails(function () use ($rc) { rcube_stalwart_client::from_session($rc); }, 'authenticationerror');
+}
 unset($_SESSION['password']);
 fails(function () use ($rc) { rcube_stalwart_client::from_session($rc); }, 'authenticationerror');
 require __DIR__ . '/features.php';

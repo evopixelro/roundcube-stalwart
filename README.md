@@ -27,7 +27,7 @@ and Talossan currently use English.
 
 ## Compatibility
 
-The plugin supports **Roundcube 1.6.x and 1.7.x**. Use the latest security
+The plugin supports **Roundcube 1.6 and 1.7**. Use the latest security
 release for your series from [Roundcube downloads](https://roundcube.net/download/).
 
 ### Runtime and integration requirements
@@ -41,11 +41,10 @@ Other skins must implement the native plugin/settings UI and have not all been
 tested. Roundcube 1.7 requires its normal `public_html` document root and asset
 router. This plugin adds no public PHP endpoint or extra rewrite requirement.
 
-The Stalwart contract was checked against **0.16.25** and integration-tested on
-**0.16.26**, using the current `x:*`
-JMAP management API, not legacy REST endpoints. Password/TOTP management targets
-Stalwart's internal directory, not credentials managed by external directories.
-The optional embedded login targets **0.16.26** and its `/api/auth` OAuth flow.
+The plugin uses Stalwart's `x:*` JMAP management API. The default configuration
+targets **0.16.26**. For **1.x**, set `stalwart_server_version` to the installed
+version, for example `'1.2.3'`. Password and TOTP management require Stalwart's
+internal directory.
 
 ## Install
 
@@ -91,8 +90,10 @@ Roundcube installation or a separate plugin `vendor` directory.
 | `stalwart_enabled` | `false` | Master switch |
 | `stalwart_hosts` | `null` | Per-server settings keyed by exact IMAP address; required for multiple servers |
 | `stalwart_api_url` | `''` | Trusted HTTPS JMAP URL for the mailbox's server |
+| `stalwart_server_version` | `'0.16.26'` | Stalwart version for embedded login, public keys and masked email |
 | `stalwart_twofactor_enabled` | `false` | TOTP setup/removal |
 | `stalwart_app_passwords_enabled` | `false` | Application passwords |
+| `stalwart_app_passwords_permissions` | `null` | Permissions for new application passwords, inherited by default |
 | `stalwart_aliases_enabled` | `false` | Alias administration |
 | `stalwart_public_keys_enabled` | `false` | Public-key management |
 | `stalwart_masked_email_enabled` | `false` | Enterprise masked email |
@@ -131,6 +132,7 @@ $config['stalwart_hosts'] = [
     ],
     'ssl://mail.example.net:993' => [
         'api_url' => 'https://mail.example.net/jmap',
+        'server_version' => '1.2.3',
         'twofactor_enabled' => true,
         'login_enabled' => true,
         'login_client_id' => 'YOUR_REGISTERED_CLIENT_ID',
@@ -141,8 +143,10 @@ $config['stalwart_hosts'] = [
 
 Unlisted servers do not use the plugin. API endpoints and login client credentials
 must be supplied in each entry; they never fall back to another server's values.
-Feature flags inherit the global defaults unless overridden. A per-server
-`password_driver` takes priority over Password's shared configuration.
+Feature flags, `server_version` and `app_passwords_permissions` inherit the global
+defaults. Set `app_passwords_permissions` to `null` in a profile to restore account
+permissions for that server. A per-server `password_driver` takes priority over
+Password's shared configuration.
 With `stalwart_hosts = null`, the existing global settings work for one IMAP server;
 multiple servers require an explicit map.
 
@@ -169,8 +173,20 @@ configured below. Allow the `openid`, `offline_access` and
 `urn:ietf:params:oauth:scope:mail` scopes. Configure each IMAP server and its SMTP transport
 on the same Stalwart deployment, with TLS for remote connections and XOAUTH2
 support. The JMAP URL must end in `/jmap`; its HTTPS origin must match Stalwart's
-configured issuer. Embedded sign-in does not redirect the browser to the callback,
-but Stalwart still validates it when issuing the authorization code and token.
+configured issuer. The plugin checks the callback URI, issuer and state locally.
+It never follows the redirect or grants consent on the user's behalf.
+
+Embedded login requires a client that can sign in without an interactive
+consent prompt. On Stalwart 1.x, a registered client may require approval on
+first use or after a password change. If the server requests approval, use
+Roundcube's native redirect OAuth flow so the user can grant access.
+
+On Stalwart 1.0.3 and later, also allow the [account scopes](https://stalw.art/docs/auth/oauth/scopes/)
+needed by the enabled features. Embedded login requests `urn:stalwart:oauth:scope:security`
+for TOTP, application passwords or the Stalwart password driver, and
+`urn:stalwart:oauth:scope:settings` for public keys or masked email.
+Select the password driver in the main configuration or host profile so it is
+available at login. Sign in again after changing scopes.
 
 ```php
 $config['stalwart_enabled'] = true;
@@ -263,31 +279,36 @@ code to the password.
 | Feature | Stalwart permissions |
 | --- | --- |
 | Password / TOTP | `sysAccountPasswordGet`, `sysAccountPasswordUpdate` |
-| Application passwords | `sysAppPasswordGet`, `sysAppPasswordCreate`, `sysAppPasswordDelete` |
+| Application passwords | `sysAppPasswordGet`, `sysAppPasswordCreate`, `sysAppPasswordDestroy` |
 | Aliases | `sysAccountSettingsGet`, `sysAccountGet`, `sysAccountUpdate`, `sysDomainGet` |
 | Public keys | `sysAccountSettingsGet`, `sysPublicKeyGet`, `sysPublicKeyQuery`, `sysPublicKeyCreate`, `sysPublicKeyUpdate`, `sysPublicKeyDestroy` |
 | Masked email | `sysAccountSettingsGet`, `sysMaskedEmailGet`, `sysMaskedEmailQuery`, `sysMaskedEmailCreate`, `sysMaskedEmailUpdate`, `sysMaskedEmailDestroy`; Enterprise license |
 
 ### External identity provider (OpenID Connect directory)
 
-When Stalwart authenticates through an OpenID Connect directory and Roundcube signs
-in with its standard `oauth_*` settings, Stalwart limits the provider's tokens to
-their scopes. Create these scopes at the provider and add them to `oauth_scope`:
+For an external provider such as Authentik, use Roundcube's standard `oauth_*`
+settings. Leave embedded login, Stalwart TOTP and the Stalwart password driver
+disabled when the provider manages those credentials.
+
+On Stalwart 1.0.3 and later, configure the required scopes at the provider and
+include them in `oauth_scope` alongside the provider's OpenID Connect scopes:
 
 - `urn:ietf:params:oauth:scope:mail` for IMAP, SMTP and ManageSieve
 - `urn:stalwart:oauth:scope:security` for application passwords
-- `urn:stalwart:oauth:scope:settings` for public keys
+- `urn:stalwart:oauth:scope:settings` for public keys and masked email
 
-A scoped token cannot create a credential that inherits the whole account, so set
-`stalwart_app_passwords_permissions` to the rights a mail client needs:
+A scoped token cannot grant permissions outside its scopes.
+Give new passwords only the permissions the client needs. For example, a client
+that lists mailboxes and reads messages might use the following subset.
 
 ```php
 $config['stalwart_app_passwords_permissions'] = [
-    'authenticate', 'emailSend', 'emailReceive', 'imapAuthenticate', /* … */ 'sieveAuthenticate',
+    'authenticate', 'imapAuthenticate', 'imapCapability', 'imapList',
+    'imapSelect', 'imapFetch',
 ];
 ```
 
-Password and TOTP pages do not apply: the provider owns those credentials.
+Adjust the list for the client's IMAP commands and any SMTP or ManageSieve use.
 
 IMAP/SMTP permissions are also needed for Webmail. The plugin never grants
 permissions and accepts no submitted account ID. Registry queries and mutations
@@ -306,10 +327,10 @@ page. A UI restriction does not restrict what that credential can do elsewhere.
 Enabling TOTP from a main-password Webmail session is rejected before any write,
 because subsequent IMAP authentication would stop working. Sign in with an app
 password or OAuth first. Primary-password sessions switch to the new password;
-application-password sessions keep their own credential. Embedded login obtains
-new OAuth tokens after a password change, using the new password and the submitted
-TOTP code when required. The mailbox session and Remember me remain active; the
-new password is not retained in the OAuth session.
+application-password sessions keep their own credential. Embedded login requests
+new OAuth tokens using the new password and the submitted TOTP code when required.
+Successful renewal keeps the mailbox session and Remember me active. The OAuth
+session never stores the new password.
 
 If new authorization fails or needs another verification step, the password change
 remains effective and the user is asked to sign in again, with remembered credentials cleared.
@@ -323,8 +344,10 @@ is not included; use the server's normal recovery process.
 
 ### Application passwords and aliases
 
-Created app passwords inherit account permissions. Secrets are encrypted for
-one-time display with a two-minute expiry; listings never request secret hashes.
+New application passwords inherit account permissions unless a non-empty
+`stalwart_app_passwords_permissions` list replaces them. Existing passwords are
+unchanged. Secrets are encrypted for one-time display with a two-minute expiry.
+Listings never request secret hashes.
 Revocation accepts only listed app passwords, not the main password or API keys.
 Revoking Webmail's credential may require another login. Dates use midnight UTC.
 
@@ -337,7 +360,9 @@ so an external edit between that read and write cannot be completely excluded.
 
 Import one ASCII-armoured OpenPGP public key or PEM X.509 certificate, up to
 16 KiB. Private-key armour and secret OpenPGP packets are rejected before API
-submission; Stalwart performs final cryptographic validation. Never upload private keys.
+submission. Stalwart performs final validation. From 1.0.2 onward, Stalwart
+derives addresses and expiry from the key, so the import form omits the expiry
+field. Never upload private keys.
 
 Import does not activate encryption-at-rest policy. Its selected key is labelled
 and cannot be deleted here while selected. Manage policy in the server's account
@@ -401,14 +426,18 @@ feature gates, action registration, config precedence, menu order and resource
 names. Browser fixtures use isolated API/IMAP services and SQLite.
 Password-session checks simulate fresh authorization after a successful password
 change, including TOTP, Remember me, identity checks and failure recovery.
-This session-renewal path still needs an end-to-end check on a live Stalwart account.
+Separate integration checks use temporary accounts on Stalwart 0.16.x and 1.x
+with Roundcube 1.6 and 1.7. They cover OAuth with PKCE, token renewal,
+IMAP and SMTP authentication, password changes with and without TOTP, Remember me,
+application passwords, authorized alias changes and public keys. These checks
+use Roundcube session adapters and SQLite. In the Stalwart 0.16.x test,
+Remember me remained active after a password change. The Stalwart 1.x test
+client required fresh consent, so the plugin cleared the saved login and
+the user signed in again.
 
-Live Stalwart 0.16.26 checks cover password changes, TOTP enrollment/removal,
-application passwords, authorized alias changes, public keys, embedded login, OAuth with PKCE, token refresh,
-IMAP and SMTP. They use temporary accounts with stock Elastic and compatible
-custom skins. Enterprise masked-email operations still require validation on a
-licensed deployment; the Community rejection is covered. No production accounts
-or credentials are used.
+A full browser sign-in with an external OpenID Connect provider and masked email
+on a licensed Enterprise deployment still need separate validation. The Community
+rejection is covered. No production accounts or credentials are used.
 
 Follow existing four-space PHP formatting and native hooks, actions, HTML helpers,
 translations and the `plugin` template. Keep feature-specific helpers separate

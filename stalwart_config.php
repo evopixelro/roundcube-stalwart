@@ -5,6 +5,8 @@
  */
 class rcube_stalwart_config
 {
+    const DEFAULT_SERVER_VERSION = '0.16.26';
+
     public static function hosts($config)
     {
         $hosts = $config->get('imap_host', 'localhost:143');
@@ -73,6 +75,11 @@ class rcube_stalwart_config
                 $key = $feature . '_enabled';
                 $config->set('stalwart_' . $key, $enabled && ($profile[$key] ?? $config->get('stalwart_' . $key, false)));
             }
+            foreach (['server_version', 'app_passwords_permissions'] as $key) {
+                if ($enabled && array_key_exists($key, $profile)) {
+                    $config->set('stalwart_' . $key, $profile[$key]);
+                }
+            }
             self::password_driver($rc);
         }
         else if (count(self::hosts($config)) !== 1) {
@@ -90,6 +97,15 @@ class rcube_stalwart_config
                 $_SESSION['stalwart_server'] = $binding;
             }
         }
+    }
+
+    public static function server_version($config)
+    {
+        $version = $config->get('stalwart_server_version', self::DEFAULT_SERVER_VERSION);
+        if (!is_string($version) || !preg_match('/^\d+\.\d+\.\d+$/D', $version)) {
+            throw new RuntimeException('configurationerror');
+        }
+        return $version;
     }
 
     public static function password_driver($rc)

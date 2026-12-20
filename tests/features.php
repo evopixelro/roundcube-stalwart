@@ -107,6 +107,11 @@ foreach (['disable', 'create'] as $op) {
     check($written['enable'] === ($op === 'create') && !array_key_exists('enabled', $written)
         && !array_key_exists('enabled', $aliases[1]) && $aliases[1]['enable'] === false, 'Stalwart 1.x alias flag written: ' . $op);
 }
+$mixed = $v1;
+$mixed['aliases'][1] = $account['aliases'][1];
+$api = client(alias_responses($mixed), $history);
+fails(function () use ($api, $version) { $api->save_alias('create', '', 'news', '', $version); }, 'responseerror');
+check(count($history) === 2, 'Inconsistent alias flags cannot be written back');
 $empty = $account;
 $empty['aliases'] = [];
 $api = client(array_merge(alias_responses($empty), [response('x:Account/set', ['updated' => ['my-account' => null]])]), $history);
