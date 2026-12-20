@@ -78,6 +78,11 @@ class rcube_stalwart_client
             if (!empty($_SESSION['oauth_token']['stalwart_login'])) {
                 $token = $rc->decrypt($token);
             }
+            else if ($token === '') {
+                // Roundcube's redirect OAuth keeps the access token only as the encrypted session password.
+                $session = $rc->decrypt($_SESSION['password'] ?? '');
+                $token = is_string($session) && stripos($session, 'Bearer ') === 0 ? trim(substr($session, 7)) : '';
+            }
             $authorization = ['token' => $token];
         }
         else {
@@ -150,10 +155,22 @@ class rcube_stalwart_client
         return $items;
     }
 
-    public function create_app_password($description, $expires)
+    public function create_app_password($description, $expires, $permissions = null)
     {
         $description = $this->description($description);
         $credential = ['description' => $description, 'permissions' => ['@type' => 'Inherit']];
+        if ($permissions !== null) {
+            // Scoped OAuth tokens cannot grant more than they hold, so they need an explicit set.
+            if (!is_array($permissions) || !$permissions) {
+                throw new RuntimeException('configurationerror');
+            }
+            foreach ($permissions as $permission) {
+                if (!is_string($permission) || !preg_match('/^[a-z][A-Za-z0-9]{0,63}$/D', $permission)) {
+                    throw new RuntimeException('configurationerror');
+                }
+            }
+            $credential['permissions'] = ['@type' => 'Replace', 'permissions' => array_fill_keys(array_values($permissions), true)];
+        }
         if ($expires !== '') {
             $date = is_string($expires) ? DateTimeImmutable::createFromFormat('!Y-m-d', $expires, new DateTimeZone('UTC')) : false;
             if (!$date || $date->format('Y-m-d') !== $expires || $date->getTimestamp() <= time()) {
@@ -208,13 +225,22 @@ class rcube_stalwart_client
             throw new RuntimeException('responseerror');
         }
         $domain_ids = [$account['domainId']];
-        foreach ($account['aliases'] as $alias) {
+        $account['alias_flag'] = null;
+        foreach ($account['aliases'] as $index => $alias) {
+            // Stalwart 1.x names the flag "enable"; 0.16 used "enabled".
+            $flag = is_array($alias) && array_key_exists('enable', $alias) ? 'enable' : 'enabled';
             if (!is_array($alias) || !is_string($alias['domainId'] ?? null)
-                || !is_string($alias['name'] ?? null) || !is_bool($alias['enabled'] ?? null)
+                || !is_string($alias['name'] ?? null) || !is_bool($alias[$flag] ?? null)
                 || (isset($alias['description']) && !is_string($alias['description']))
             ) {
                 throw new RuntimeException('responseerror');
             }
+            if ($flag === 'enable') {
+                $alias['enabled'] = $alias['enable'];
+                unset($alias['enable']);
+                $account['aliases'][$index] = $alias;
+            }
+            $account['alias_flag'] = $flag;
             $domain_ids[] = $alias['domainId'];
         }
         $domains = $this->request('x:Domain/get', [
@@ -282,9 +308,19 @@ class rcube_stalwart_client
                 throw new RuntimeException('itemnotfound');
             }
         }
+        // Write the flag under the server's name; new aliases on an empty list use the server default (enabled).
+        $patch = [];
+        foreach ($aliases as $alias) {
+            $enabled = $alias['enabled'];
+            unset($alias['enabled']);
+            if ($account['alias_flag'] !== null) {
+                $alias[$account['alias_flag']] = $enabled;
+            }
+            $patch[] = $alias;
+        }
         // Preserve other aliases and every unrelated account property.
         $result = $this->request('x:Account/set', ['update' => [
-            $account['id'] => ['aliases' => (object) array_values($aliases)],
+            $account['id'] => ['aliases' => (object) $patch],
         ]]);
         $this->check_updated($result, $account['id']);
     }
@@ -310,9 +346,12 @@ class rcube_stalwart_client
         $object = [
             'description' => $this->description($description),
             'key' => rcube_stalwart_public_key::validate($key),
-            'expiresAt' => $this->expiry($expires),
-            'emailAddresses' => new stdClass(),
         ];
+        // Stalwart 1.x derives addresses and expiry from the key and rejects them as server-set.
+        $expiry = $this->expiry($expires);
+        if ($expiry !== null) {
+            $object['expiresAt'] = $expiry;
+        }
         $this->create_resource('PublicKey', $object);
     }
 
@@ -650,7 +689,7 @@ class rcube_stalwart_client
             }
             throw new RuntimeException('permissionerror');
         }
-        if ($type === 'invalidProperties') {
+        if ($type === 'invalidProperties' || $type === 'invalidPatch') {
             throw new RuntimeException('policyerror');
         }
         if ($type === 'overQuota') {

@@ -34,8 +34,12 @@ $api = client([own_settings(), response('x:PublicKey/set', ['created' => ['new' 
 $api->create_public_key(' Personal ', $pgp, '');
 $args = request_args($history, 1);
 check($args['accountId'] === 'own' && $args['create']['new']['description'] === 'Personal', 'Public key created for signed-in account');
-check($args['create']['new']['expiresAt'] === null && $args['create']['new']['key'] === rcube_stalwart_public_key::validate($pgp), 'Public key exact material/expiry');
-check(strpos((string) $history[1]['request']->getBody(), '"emailAddresses":{}') !== false, 'Public key address restriction is an empty map');
+check(array_keys($args['create']['new']) === ['description', 'key'] && $args['create']['new']['key'] === rcube_stalwart_public_key::validate($pgp), 'Public key sends no server-set addresses or empty expiry');
+$api = client([own_settings(), response('x:PublicKey/set', ['created' => ['new' => ['id' => 'key2']]])], $history);
+$api->create_public_key('Personal', $pgp, '2099-01-01');
+check(request_args($history, 1)['create']['new']['expiresAt'] === '2099-01-01T00:00:00Z', 'Explicit public key expiry still sent');
+$api = client([own_settings(), response('x:PublicKey/set', ['notCreated' => ['new' => ['type' => 'invalidPatch']]])], $history);
+fails(function () use ($api, $pgp) { $api->create_public_key('Personal', $pgp, ''); }, 'policyerror');
 
 $key = ['id' => 'key1', 'accountId' => 'own', 'description' => 'Personal', 'createdAt' => '2026-01-01T00:00:00Z', 'expiresAt' => null];
 $masked = ['id' => 'mask1', 'accountId' => 'own', 'description' => 'Shop', 'email' => 'shop.random@example.test', 'enabled' => true, 'forDomain' => 'shop.example.test', 'expiresAt' => null];

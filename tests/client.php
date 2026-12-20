@@ -168,6 +168,19 @@ fails(function () use ($rc) { rcube_stalwart_client::from_session($rc); }, 'auth
 rcmail_oauth::$refresh = true;
 check(rcube_stalwart_client::from_session($rc) instanceof rcube_stalwart_client, 'Expired OAuth token refreshed');
 check($_SESSION['oauth_token']['access_token'] === 'refreshed-dummy-token', 'Uses updated session token');
+
+// Roundcube redirect OAuth drops access_token from oauth_token and keeps "Bearer <token>" as the session password.
+rcmail_oauth::$refresh = false;
+$_SESSION['oauth_token'] = ['expires' => time() + 60];
+$_SESSION['password'] = 'Bearer core-oauth-token';
+$core = rcube_stalwart_client::from_session($rc);
+$authorization = (new ReflectionProperty($core, 'authorization'));
+$authorization->setAccessible(true);
+check($authorization->getValue($core) === 'Bearer core-oauth-token', 'Core OAuth token read from session password');
+$_SESSION['password'] = 'not-a-bearer';
+fails(function () use ($rc) { rcube_stalwart_client::from_session($rc); }, 'authenticationerror');
+unset($_SESSION['password']);
+fails(function () use ($rc) { rcube_stalwart_client::from_session($rc); }, 'authenticationerror');
 require __DIR__ . '/features.php';
 require __DIR__ . '/password.php';
 require __DIR__ . '/resources.php';
